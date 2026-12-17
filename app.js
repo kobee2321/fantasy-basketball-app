@@ -1,13 +1,14 @@
 "use strict";
 /* Fantasy Hoops Hub – interactive front-end.
-   Connects to server.js for live Yahoo OAuth2 sign-in & team analysis,
-   and falls back gracefully to static data/latest.json when hosted statically. */
+   Supports live Yahoo OAuth2 sync (via server.js), interactive Yahoo page copy-paste / CSV import,
+   and static fallback to data/latest.json. */
 const UI = {
   title: { en: "Fantasy Hoops Hub", zh: "籃球夢幻中心" },
   rank: { en: "Team ranking", zh: "球隊排名" },
   team: { en: "Team analysis", zh: "球隊分析" },
   trades: { en: "My trades", zh: "交易建議" },
   waiver: { en: "Waiver top 10", zh: "撿人 Top 10" },
+  import: { en: "Import Yahoo", zh: "匯入球隊" },
   articles: { en: "Articles", zh: "專家文章" },
   setup: { en: "Setup & status", zh: "設定與狀態" },
 };
@@ -18,7 +19,39 @@ const CAT_ZH = {
   DREB: "防守籃板", FGM: "投籃命中", FTM: "罰球命中", "A/T": "助攻失誤比",
   DD: "雙雙", TD: "三雙",
 };
-const TABS = ["rank", "team", "trades", "waiver", "articles", "setup"];
+const PRESET_CATS = {
+  "9cat": [
+    { id: "5", name: "FG%", lower_better: false, pct: true },
+    { id: "8", name: "FT%", lower_better: false, pct: true },
+    { id: "10", name: "3PTM", lower_better: false, pct: false },
+    { id: "12", name: "PTS", lower_better: false, pct: false },
+    { id: "15", name: "REB", lower_better: false, pct: false },
+    { id: "16", name: "AST", lower_better: false, pct: false },
+    { id: "17", name: "STL", lower_better: false, pct: false },
+    { id: "18", name: "BLK", lower_better: false, pct: false },
+    { id: "19", name: "TO", lower_better: true, pct: false },
+  ],
+  "8cat": [
+    { id: "5", name: "FG%", lower_better: false, pct: true },
+    { id: "8", name: "FT%", lower_better: false, pct: true },
+    { id: "10", name: "3PTM", lower_better: false, pct: false },
+    { id: "12", name: "PTS", lower_better: false, pct: false },
+    { id: "15", name: "REB", lower_better: false, pct: false },
+    { id: "16", name: "AST", lower_better: false, pct: false },
+    { id: "17", name: "STL", lower_better: false, pct: false },
+    { id: "18", name: "BLK", lower_better: false, pct: false },
+  ],
+  points: [{ id: "fpts", name: "FPTS", lower_better: false, pct: false }],
+};
+const SAMPLE_YAHOO_PASTE = `Pos\tPlayer\tGP*\tFGM/A*\tFG%\tFTM/A*\tFT%\t3PTM\tPTS\tREB\tAST\tSTL\tBLK\tTO
+C\tNikola Jokic Den - C\t24\t11.2/19.3\t.580\t5.1/6.2\t.823\t1.9\t29.4\t12.6\t9.9\t1.5\t0.8\t3.2
+PG\tJalen Brunson NYK - PG\t25\t9.1/18.7\t.487\t5.4/6.3\t.857\t2.6\t26.2\t3.3\t7.4\t0.9\t0.2\t2.4
+SG\tDerrick White Bos - PG,SG\t24\t5.8/12.5\t.464\t2.4/2.7\t.889\t3.1\t17.1\t4.5\t4.9\t1.1\t1.2\t1.5
+SF\tMikal Bridges NYK - SG,SF\t25\t7.2/15.1\t.477\t2.0/2.4\t.833\t2.4\t18.8\t4.1\t3.6\t1.1\t0.5\t1.6
+PF\tJaren Jackson Jr. Mem - PF,C\t22\t8.1/16.2\t.500\t4.2/5.3\t.792\t1.8\t22.2\t6.1\t2.0\t1.3\t1.9\t2.1`;
+
+const WORKSPACE_KEY = "fhh_import_v1";
+const TABS = ["rank", "team", "trades", "waiver", "import", "articles", "setup"];
 const S = {
   data: null,
   articles: null,
@@ -33,6 +66,12 @@ const S = {
   tab: "rank",
   lang: "en",
   team: null,
+  ws: null,
+  wsLeagueIdx: 0,
+  wsTarget: "t:0", // "t:<idx>" or "fa"
+  pasteText: "",
+  preview: null,
+  parsing: false,
 };
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -44,6 +83,47 @@ const cat = c => S.lang === "zh" ? (CAT_ZH[c] || c) : S.lang === "both" ? (CAT_Z
 const fmt = (v, c) => c.endsWith("%") ? Number(v).toFixed(3).replace(/^0/, "") : Number(v).toFixed(1);
 const lg = () => S.data?.leagues?.[S.li] || S.data?.leagues?.[0] || null;
 const me = l => l.teams.find(t => t.mine) || l.teams[0];
+
+function defaultWorkspace() {
+  return {
+    leagues: [
+      {
+        league_key: "custom.l.1",
+        name: "My Yahoo League 1",
+        season: "2026",
+        preset: "9cat",
+        points: false,
+        categories: PRESET_CATS["9cat"].map(c => ({ ...c })),
+        teams: [
+          { key: "custom.l.1.t.1", name: "shatin happy milan", mine: true, rank: 1, record: "", players: [] },
+          { key: "custom.l.1.t.2", name: "Opponent Team 2", mine: false, rank: 2, record: "", players: [] },
+        ],
+        free_agents: [],
+      },
+    ],
+  };
+}
+
+function loadWorkspace() {
+  try {
+    const raw = store.get(WORKSPACE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.leagues) && parsed.leagues.length) return parsed;
+    }
+  } catch { /* ignore */ }
+  return defaultWorkspace();
+}
+
+function saveWorkspace() {
+  store.set(WORKSPACE_KEY, JSON.stringify(S.ws));
+}
+
+function workspaceHasPlayers(ws) {
+  return (ws?.leagues || []).some(
+    l => (l.teams || []).some(t => (t.players || []).length > 0) || (l.free_agents || []).length > 0
+  );
+}
 
 function gradeFor(val, existing) {
   if (existing) return existing;
@@ -192,6 +272,76 @@ async function runProbe() {
   }
 }
 
+async function analyzeLeaguesPayload(leagues, { silent = false, switchTab = true } = {}) {
+  const validLeagues = (leagues || []).filter(
+    l => (l.teams || []).some(t => (t.players || []).length > 0)
+  );
+  if (!validLeagues.length) {
+    if (!silent) {
+      S.error = { error: L("Add players to at least one team before running analysis.", "請先在至少一支球隊匯入球員再進行分析。") };
+      render();
+    }
+    return false;
+  }
+
+  // Ensure each league sent for analysis only includes teams with players
+  const cleaned = validLeagues.map(l => {
+    const nonEmptyTeams = (l.teams || []).filter(t => (t.players || []).length > 0);
+    if (!nonEmptyTeams.some(t => t.mine) && nonEmptyTeams[0]) nonEmptyTeams[0].mine = true;
+    return {
+      league_key: l.league_key,
+      name: l.name,
+      season: l.season || "2026",
+      points: l.preset === "points" || Boolean(l.points),
+      categories: l.categories || PRESET_CATS[l.preset || "9cat"],
+      teams: nonEmptyTeams,
+      free_agents: l.free_agents || [],
+    };
+  });
+
+  if (!silent) {
+    S.syncing = true;
+    S.error = null;
+    render();
+  }
+  try {
+    const r = await fetch("/api/import", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cleaned),
+    });
+    const j = await r.json();
+    if (!r.ok) {
+      if (!silent) S.error = { error: j.error || "Import analysis failed" };
+      return false;
+    }
+    S.data = j;
+    S.li = 0;
+    S.team = null;
+    if (!silent) {
+      S.notice = L(
+        `Analyzed ${j.leagues.length} imported Yahoo league(s) successfully!`,
+        `已成功分析 ${j.leagues.length} 個匯入的 Yahoo 聯盟！`
+      );
+      if (switchTab) {
+        S.tab = "rank";
+        location.hash = "rank";
+      }
+    }
+    await fetchArticles();
+    return true;
+  } catch (err) {
+    if (!silent) S.error = { error: err.message };
+    return false;
+  } finally {
+    S.syncing = false;
+    await fetchStatus();
+    syncLeagueControls();
+    render();
+  }
+}
+
 async function submitManualImport(rawText) {
   let parsed;
   try {
@@ -201,38 +351,94 @@ async function submitManualImport(rawText) {
     render();
     return;
   }
-  S.syncing = true;
-  S.error = null;
+  const leagues = Array.isArray(parsed) ? parsed : parsed?.leagues;
+  if (!Array.isArray(leagues) || !leagues.length) {
+    S.error = { error: "JSON must be a non-empty array of leagues." };
+    render();
+    return;
+  }
+  S.ws = { leagues };
+  S.wsLeagueIdx = 0;
+  S.wsTarget = "t:0";
+  saveWorkspace();
+  await analyzeLeaguesPayload(leagues);
+}
+
+async function parseCurrentPaste() {
+  const curLeague = S.ws.leagues[S.wsLeagueIdx];
+  if (!S.pasteText.trim()) {
+    S.preview = { players: [], warnings: ["Paste your Yahoo roster or Free Agents table above first."] };
+    render();
+    return;
+  }
+  S.parsing = true;
   render();
   try {
-    const r = await fetch("/api/import", {
+    const r = await fetch("/api/parse-paste", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(parsed),
+      body: JSON.stringify({
+        text: S.pasteText,
+        preset: curLeague.preset || "9cat",
+        categories: curLeague.categories,
+      }),
     });
-    const j = await r.json();
-    if (!r.ok) {
-      S.error = { error: j.error || "Import failed" };
-    } else {
-      S.data = j;
-      S.li = 0;
-      S.team = null;
-      S.notice = L(`Imported ${j.leagues.length} league(s) successfully.`, `已成功匯入 ${j.leagues.length} 個聯盟。`);
-      S.tab = "rank";
-      location.hash = "rank";
-    }
+    S.preview = await r.json();
   } catch (err) {
-    S.error = { error: err.message };
+    S.preview = { players: [], warnings: [err.message] };
   } finally {
-    S.syncing = false;
-    await fetchStatus();
-    syncLeagueControls();
+    S.parsing = false;
     render();
   }
 }
 
+function savePreviewToTarget({ append = false } = {}) {
+  const players = S.preview?.players || [];
+  if (!players.length) return;
+  const curLeague = S.ws.leagues[S.wsLeagueIdx];
+  if (S.wsTarget === "fa") {
+    if (append) {
+      const seen = new Set((curLeague.free_agents || []).map(p => p.name.toLowerCase()));
+      curLeague.free_agents = (curLeague.free_agents || []).concat(
+        players.filter(p => !seen.has(p.name.toLowerCase()))
+      );
+    } else {
+      curLeague.free_agents = players;
+    }
+  } else {
+    const idx = Number(S.wsTarget.split(":")[1]);
+    const team = curLeague.teams[idx];
+    if (team) {
+      if (append) {
+        const seen = new Set((team.players || []).map(p => p.name.toLowerCase()));
+        team.players = (team.players || []).concat(players.filter(p => !seen.has(p.name.toLowerCase())));
+      } else {
+        team.players = players;
+      }
+    }
+  }
+  saveWorkspace();
+  const targetLabel = S.wsTarget === "fa"
+    ? L("Free Agents / Waivers", "自由球員／撿人池")
+    : esc(curLeague.teams[Number(S.wsTarget.split(":")[1])]?.name || "Team");
+  S.notice = `${L("Saved", "已儲存")} ${players.length} ${L("player(s) to", "名球員至")} ${targetLabel}.`;
+  S.pasteText = "";
+  S.preview = null;
+  render();
+}
+
+function downloadWorkspaceJson() {
+  const blob = new Blob([JSON.stringify(S.ws.leagues, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "my-yahoo-leagues.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 async function load() {
+  S.ws = loadWorkspace();
   S.lang = ["en", "zh", "both"].includes(store.get("lang")) ? store.get("lang") : "en";
   document.querySelectorAll("#lang button").forEach(b => b.onclick = () => {
     S.lang = b.dataset.lang;
@@ -242,7 +448,6 @@ async function load() {
   const h = location.hash.slice(1);
   if (TABS.includes(h)) S.tab = h;
 
-  // Read OAuth redirect result from URL query string
   const params = new URLSearchParams(location.search);
   const authState = params.get("auth");
   const authMsg = params.get("msg");
@@ -271,6 +476,12 @@ async function load() {
     } catch (err) {
       S.error = { error: err.message };
       await fetchFallbackStaticData();
+    }
+
+    // Auto-restore user's saved imported Yahoo leagues from localStorage if currently on demo data
+    if (S.data?.demo && workspaceHasPlayers(S.ws)) {
+      await analyzeLeaguesPayload(S.ws.leagues, { silent: true, switchTab: false });
+      return;
     }
     await fetchArticles();
   } else {
@@ -309,7 +520,7 @@ function renderAuthBar() {
 function renderBanners() {
   const parts = [];
   if (S.syncing) {
-    parts.push(`<div class="banner"><div><span class="spinner"></span> <b>${L("Syncing with Yahoo Fantasy…", "正在同步 Yahoo 夢幻籃球數據…")}</b> ${L("Fetching your NBA leagues, rosters, stats & free agents.", "正在讀取你的 NBA 聯盟、陣容、數據與自由球員。")}</div></div>`);
+    parts.push(`<div class="banner"><div><span class="spinner"></span> <b>${L("Analyzing leagues…", "正在分析聯盟數據…")}</b> ${L("Computing rankings, player grades, waiver top 10 & trade ideas.", "正在計算球隊排名、球員評級、撿人建議與交易方案。")}</div></div>`);
   }
   if (S.error) {
     parts.push(`<div class="banner err">
@@ -318,7 +529,8 @@ function renderBanners() {
         ${S.error.hint ? `<div class="muted" style="margin-top:4px">${esc(S.error.hint)}</div>` : ""}
       </div>
       <div class="banner-actions">
-        ${S.serverMode && S.status?.authenticated ? `<button class="btn" id="btnBannerRetry">${L("Retry Sync", "重新同步")}</button><button class="btn" id="btnBannerProbe">${L("Run Diagnostic", "診斷檢查")}</button>` : ""}
+        <button class="btn primary" id="btnBannerImport">📋 ${L("Import Yahoo Teams Now", "立即貼上匯入球隊")}</button>
+        ${S.serverMode && S.status?.authenticated ? `<button class="btn" id="btnBannerRetry">${L("Retry Sync", "重新同步")}</button>` : ""}
         ${S.serverMode && !S.status?.authenticated ? `<a class="btn yahoo" href="/auth/yahoo">${L("Sign in with Yahoo", "使用 Yahoo 登入")}</a>` : ""}
       </div>
     </div>`);
@@ -328,16 +540,19 @@ function renderBanners() {
   }
   if (S.data?.demo && !S.syncing) {
     parts.push(`<div class="banner">
-      <div><b>DEMO DATA</b> – ${L("synthetic players and stats. Sign in with Yahoo to load your real leagues & teams.", "示範用模擬數據。請登入 Yahoo 以載入你的真實聯盟與球隊。")}</div>
-      ${S.serverMode && !S.status?.authenticated ? `<div class="banner-actions"><a class="btn yahoo" href="/auth/yahoo">Y! ${L("Sign in with Yahoo", "使用 Yahoo 登入")}</a></div>` : ""}
+      <div><b>DEMO DATA</b> – ${L("synthetic stats shown. Paste your Yahoo rosters in Import Yahoo or sign in once Yahoo approves API access.", "目前為模擬數據。可立即到「匯入球隊」貼上 Yahoo 陣容開始分析，或等待 Yahoo 核准 API 後自動同步。")}</div>
+      <div class="banner-actions">
+        <button class="btn primary" id="btnDemoImport">📋 ${L("Import My Teams", "匯入我的球隊")}</button>
+        ${S.serverMode && !S.status?.authenticated ? `<a class="btn yahoo" href="/auth/yahoo">Y! ${L("Sign in with Yahoo", "使用 Yahoo 登入")}</a>` : ""}
+      </div>
     </div>`);
   }
   const el = document.getElementById("banner");
   el.innerHTML = parts.join("");
   const retryBtn = document.getElementById("btnBannerRetry");
   if (retryBtn) retryBtn.onclick = () => syncLive();
-  const probeBtn = document.getElementById("btnBannerProbe");
-  if (probeBtn) probeBtn.onclick = () => { S.tab = "setup"; location.hash = "setup"; runProbe(); };
+  const impBtn = document.getElementById("btnBannerImport") || document.getElementById("btnDemoImport");
+  if (impBtn) impBtn.onclick = () => { S.tab = "import"; location.hash = "import"; render(); };
 }
 
 function render() {
@@ -357,20 +572,25 @@ function render() {
 
   const v = document.getElementById("view");
   if (!d && S.syncing) {
-    v.innerHTML = `<div class="card"><span class="spinner"></span> ${L("Loading your Yahoo leagues…", "正在載入你的 Yahoo 聯盟…")}</div>`;
-    return;
-  }
-  if (!d) {
-    v.innerHTML = vSetup();
-    bindSetupEvents();
+    v.innerHTML = `<div class="card"><span class="spinner"></span> ${L("Loading your leagues…", "正在載入你的聯盟…")}</div>`;
     return;
   }
 
-  v.innerHTML = { rank: vRank, team: vTeam, trades: vTrades, waiver: vWaiver, articles: vArticles, setup: vSetup }[S.tab]();
+  v.innerHTML = {
+    rank: vRank,
+    team: vTeam,
+    trades: vTrades,
+    waiver: vWaiver,
+    import: vImport,
+    articles: vArticles,
+    setup: vSetup,
+  }[S.tab]();
+
   if (S.tab === "team") {
     const s = document.getElementById("teamsel");
     if (s) s.onchange = () => { S.team = s.value; render(); };
   }
+  if (S.tab === "import") bindImportEvents();
   if (S.tab === "setup") bindSetupEvents();
 }
 
@@ -461,6 +681,269 @@ function vWaiver() {
   <div class="card">${l.waiver_top10.map((p, i) => pickHtml(p, i)).join("") || "–"}</div>`;
 }
 
+function vImport() {
+  const leagues = S.ws.leagues;
+  if (S.wsLeagueIdx >= leagues.length) S.wsLeagueIdx = 0;
+  const cur = leagues[S.wsLeagueIdx];
+  const preset = cur.preset || "9cat";
+  const cats = (cur.categories || PRESET_CATS[preset]).map(c => c.name);
+
+  let targetTeam = null;
+  let targetPlayers = cur.free_agents || [];
+  let targetTitle = L("Free Agents / Waivers", "自由球員／撿人池");
+  if (S.wsTarget.startsWith("t:")) {
+    const ti = Number(S.wsTarget.split(":")[1]);
+    targetTeam = cur.teams[ti] || cur.teams[0];
+    if (targetTeam) {
+      S.wsTarget = `t:${cur.teams.indexOf(targetTeam)}`;
+      targetPlayers = targetTeam.players || [];
+      targetTitle = `${esc(targetTeam.name)}${targetTeam.mine ? " ⭐" : ""}`;
+    }
+  }
+
+  const totalPopulatedTeams = leagues.reduce((acc, l) => acc + l.teams.filter(t => t.players.length > 0).length, 0);
+  const totalPlayers = leagues.reduce(
+    (acc, l) => acc + l.teams.reduce((a, t) => a + t.players.length, 0) + (l.free_agents?.length || 0),
+    0
+  );
+
+  return `<h2>${L("Import Your Yahoo Fantasy Leagues (Copy-Paste / CSV)", "快速匯入你的 Yahoo 聯盟（複製貼上／CSV）")}</h2>
+  <p class="sub">${L("Works immediately while waiting for Yahoo API approval. Your imported leagues are auto-saved in your browser.", "無須等待 Yahoo API 審核即可立即分析你的真實球隊。匯入的聯盟會自動儲存在瀏覽器中。")}</p>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div class="row">
+        <span class="stepnum">1</span>
+        <b>${L("Select or add league", "選擇或新增聯盟")}:</b>
+        <select id="wsLeagueSel">${leagues.map((l, i) => `<option value="${i}" ${i === S.wsLeagueIdx ? "selected" : ""}>${esc(l.name)} (${l.teams.filter(t => t.players.length).length}T)</option>`).join("")}</select>
+        <input type="text" class="inp" id="wsLeagueName" value="${esc(cur.name)}" aria-label="League name" style="width:200px">
+        <select id="wsPreset" aria-label="Scoring format">
+          <option value="9cat" ${preset === "9cat" ? "selected" : ""}>9-Cat (H2H / Roto)</option>
+          <option value="8cat" ${preset === "8cat" ? "selected" : ""}>8-Cat (No TO)</option>
+          <option value="points" ${preset === "points" ? "selected" : ""}>Points (FPTS)</option>
+        </select>
+      </div>
+      <div class="row">
+        <button class="btn" id="btnAddLeague">+ ${L("Add League", "新增聯盟")}</button>
+        ${leagues.length > 1 ? `<button class="btn ghost" id="btnDelLeague">${L("Remove League", "刪除聯盟")}</button>` : ""}
+      </div>
+    </div>
+
+    <div style="margin-top:12px">
+      <span class="stepnum">2</span><b>${L("Pick target team or Free Agents pool", "選擇要匯入的球隊或自由球員池")}:</b>
+      <div class="chips">
+        ${cur.teams.map((t, idx) => `<button class="chip ${S.wsTarget === `t:${idx}` ? "on" : ""}" data-target="t:${idx}">${t.mine ? "⭐ " : ""}${esc(t.name)} <span class="cnt">(${t.players.length})</span></button>`).join("")}
+        <button class="chip ${S.wsTarget === "fa" ? "on" : ""}" data-target="fa">🔥 ${L("Free Agents / Waivers", "自由球員／撿人")} <span class="cnt">(${(cur.free_agents || []).length})</span></button>
+        <button class="btn" id="btnAddTeam">+ ${L("Add Team", "新增對手球隊")}</button>
+      </div>
+      ${targetTeam ? `<div class="row" style="margin-top:8px">
+        <input type="text" class="inp" id="wsTeamName" value="${esc(targetTeam.name)}" aria-label="Team name" style="width:210px">
+        ${!targetTeam.mine ? `<button class="btn" id="btnSetMine">⭐ ${L("Mark as My Team", "設為我的球隊")}</button>` : `<span class="badge ok">⭐ ${L("My Team", "我的球隊")}</span>`}
+        ${cur.teams.length > 1 ? `<button class="btn ghost" id="btnDelTeam">${L("Remove Team", "移除球隊")}</button>` : ""}
+      </div>` : ""}
+    </div>
+  </div>
+
+  <div class="card">
+    <h3><span class="stepnum">3</span>${L("Paste from Yahoo Fantasy page or upload CSV into", "從 Yahoo 頁面複製貼上或上傳 CSV 至")}: ${targetTitle}</h3>
+    <p class="muted">${L("On Yahoo Fantasy Basketball → open Roster or Players (Available) → choose Stats: Season (Avg) → highlight the table (including headers) or press Ctrl+A then Ctrl+C → paste below.", "在 Yahoo Fantasy Basketball 開啟球隊陣容（Roster）或自由球員（Players → Available）→ 統計切換為 Season (Avg) → 選取整個表格（含標題）或按 Ctrl+A、Ctrl+C → 貼在下方。")}</p>
+    <textarea id="wsPaste" class="importbox" placeholder="${esc("Paste Yahoo Fantasy table text or CSV/TSV here...")}">${esc(S.pasteText)}</textarea>
+    <div class="row" style="justify-content:space-between">
+      <div class="row">
+        <button class="btn primary" id="btnParsePaste" ${S.parsing ? "disabled" : ""}>${S.parsing ? `<span class="spinner"></span> ` : "⚡ "}${L("Parse & Preview", "解析預覽")}</button>
+        <label class="btn" style="cursor:pointer">📄 ${L("Upload CSV / TSV", "上傳 CSV / TSV")}<input type="file" id="wsCsvFile" accept=".csv,.tsv,.txt" hidden></label>
+        <button class="btn ghost" id="btnLoadSample">${L("Try Sample Paste", "載入示範貼上")}</button>
+      </div>
+      ${targetPlayers.length ? `<button class="btn ghost" id="btnClearTarget">${L("Clear", "清空")} (${targetPlayers.length})</button>` : ""}
+    </div>
+
+    ${S.preview ? `<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+      ${(S.preview.warnings || []).map(w => `<div class="banner err">${esc(w)}</div>`).join("")}
+      ${S.preview.players?.length ? `
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <b>✓ ${L("Detected", "成功解析")} ${S.preview.players.length} ${L("player(s)", "名球員")} (${esc(S.preview.format)})</b>
+          <div class="row">
+            <button class="btn primary" id="btnSaveReplace">${L("Save to", "儲存至")} ${targetTitle}</button>
+            ${targetPlayers.length ? `<button class="btn" id="btnSaveAppend">+ ${L("Append to Existing", "附加至現有名單")}</button>` : ""}
+          </div>
+        </div>
+        <div class="tablewrap"><table><thead><tr><th class="l">${L("Player", "球員")}</th><th class="l">${L("Pos", "位置")}</th><th class="l">NBA</th>${cats.map(c => `<th>${cat(c)}</th>`).join("")}</tr></thead><tbody>
+        ${S.preview.players.slice(0, 15).map(p => `<tr><td class="l">${esc(p.name)} ${p.status ? `<span class="pill b">${esc(p.status)}</span>` : ""}</td><td class="l">${esc(p.pos)}</td><td class="l">${esc(p.team)}</td>${cats.map(c => `<td>${fmt(p.season[c] ?? 0, c)}</td>`).join("")}</tr>`).join("")}
+        </tbody></table></div>
+        ${S.preview.players.length > 15 ? `<div class="muted" style="margin-top:6px">… +${S.preview.players.length - 15} more</div>` : ""}
+      ` : ""}
+    </div>` : ""}
+  </div>
+
+  ${targetPlayers.length ? `<div class="card">
+    <h3>${L("Currently saved in", "目前已儲存於")} ${targetTitle} (${targetPlayers.length})</h3>
+    <div class="tablewrap"><table><thead><tr><th class="l">${L("Player", "球員")}</th><th class="l">${L("Pos", "位置")}</th><th class="l">NBA</th>${cats.map(c => `<th>${cat(c)}</th>`).join("")}</tr></thead><tbody>
+    ${targetPlayers.map(p => `<tr><td class="l">${esc(p.name)} ${p.status ? `<span class="pill b">${esc(p.status)}</span>` : ""}</td><td class="l">${esc(p.pos)}</td><td class="l">${esc(p.team)}</td>${cats.map(c => `<td>${fmt(p.season[c] ?? 0, c)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div>
+  </div>` : ""}
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <b>${L("Ready to analyze", "準備開始分析")}:</b> ${leagues.length} ${L("league(s)", "個聯盟")} · ${totalPopulatedTeams} ${L("team(s) with players", "支有球員的球隊")} · ${totalPlayers} ${L("total players", "名球員")}
+      </div>
+      <div class="row">
+        <button class="btn primary" id="btnAnalyzeWorkspace" ${S.syncing || totalPopulatedTeams === 0 ? "disabled" : ""}>🚀 ${L("Analyze My Leagues", "立即分析我的聯盟")}</button>
+        <button class="btn" id="btnExportBackup">⬇ ${L("Export JSON Backup", "匯出 JSON 備份")}</button>
+        <label class="btn" style="cursor:pointer">⬆ ${L("Load JSON Backup", "載入 JSON 備份")}<input type="file" id="wsJsonFile" accept=".json" hidden></label>
+      </div>
+    </div>
+  </div>`;
+}
+
+function bindImportEvents() {
+  const cur = S.ws.leagues[S.wsLeagueIdx];
+  const leagueSel = document.getElementById("wsLeagueSel");
+  if (leagueSel) leagueSel.onchange = () => { S.wsLeagueIdx = +leagueSel.value; S.wsTarget = "t:0"; S.preview = null; render(); };
+
+  const leagueName = document.getElementById("wsLeagueName");
+  if (leagueName) leagueName.onchange = () => { cur.name = leagueName.value.trim() || cur.name; saveWorkspace(); render(); };
+
+  const presetSel = document.getElementById("wsPreset");
+  if (presetSel) presetSel.onchange = () => {
+    cur.preset = presetSel.value;
+    cur.points = cur.preset === "points";
+    cur.categories = PRESET_CATS[cur.preset].map(c => ({ ...c }));
+    saveWorkspace();
+    S.preview = null;
+    render();
+  };
+
+  const addLeague = document.getElementById("btnAddLeague");
+  if (addLeague) addLeague.onclick = () => {
+    const n = S.ws.leagues.length + 1;
+    S.ws.leagues.push({
+      league_key: `custom.l.${Date.now()}`,
+      name: `My Yahoo League ${n}`,
+      season: "2026",
+      preset: "9cat",
+      points: false,
+      categories: PRESET_CATS["9cat"].map(c => ({ ...c })),
+      teams: [
+        { key: `custom.l.${n}.t.1`, name: "shatin happy milan", mine: true, rank: 1, record: "", players: [] },
+        { key: `custom.l.${n}.t.2`, name: "Opponent Team 2", mine: false, rank: 2, record: "", players: [] },
+      ],
+      free_agents: [],
+    });
+    S.wsLeagueIdx = S.ws.leagues.length - 1;
+    S.wsTarget = "t:0";
+    S.preview = null;
+    saveWorkspace();
+    render();
+  };
+
+  const delLeague = document.getElementById("btnDelLeague");
+  if (delLeague) delLeague.onclick = () => {
+    S.ws.leagues.splice(S.wsLeagueIdx, 1);
+    S.wsLeagueIdx = 0;
+    S.wsTarget = "t:0";
+    S.preview = null;
+    saveWorkspace();
+    render();
+  };
+
+  document.querySelectorAll(".chip[data-target]").forEach(btn => {
+    btn.onclick = () => { S.wsTarget = btn.dataset.target; S.preview = null; render(); };
+  });
+
+  const addTeam = document.getElementById("btnAddTeam");
+  if (addTeam) addTeam.onclick = () => {
+    const n = cur.teams.length + 1;
+    cur.teams.push({ key: `${cur.league_key}.t.${Date.now()}`, name: `Opponent Team ${n}`, mine: false, rank: n, record: "", players: [] });
+    S.wsTarget = `t:${cur.teams.length - 1}`;
+    S.preview = null;
+    saveWorkspace();
+    render();
+  };
+
+  const teamName = document.getElementById("wsTeamName");
+  if (teamName && S.wsTarget.startsWith("t:")) {
+    const ti = Number(S.wsTarget.split(":")[1]);
+    teamName.onchange = () => {
+      if (cur.teams[ti]) {
+        cur.teams[ti].name = teamName.value.trim() || cur.teams[ti].name;
+        saveWorkspace();
+        render();
+      }
+    };
+  }
+
+  const setMine = document.getElementById("btnSetMine");
+  if (setMine && S.wsTarget.startsWith("t:")) {
+    const ti = Number(S.wsTarget.split(":")[1]);
+    setMine.onclick = () => {
+      cur.teams.forEach((t, i) => { t.mine = i === ti; });
+      saveWorkspace();
+      render();
+    };
+  }
+
+  const delTeam = document.getElementById("btnDelTeam");
+  if (delTeam && S.wsTarget.startsWith("t:")) {
+    const ti = Number(S.wsTarget.split(":")[1]);
+    delTeam.onclick = () => {
+      cur.teams.splice(ti, 1);
+      if (!cur.teams.some(t => t.mine) && cur.teams[0]) cur.teams[0].mine = true;
+      S.wsTarget = "t:0";
+      S.preview = null;
+      saveWorkspace();
+      render();
+    };
+  }
+
+  const pasteBox = document.getElementById("wsPaste");
+  if (pasteBox) pasteBox.oninput = () => { S.pasteText = pasteBox.value; };
+
+  const parseBtn = document.getElementById("btnParsePaste");
+  if (parseBtn) parseBtn.onclick = () => parseCurrentPaste();
+
+  const sampleBtn = document.getElementById("btnLoadSample");
+  if (sampleBtn) sampleBtn.onclick = () => { S.pasteText = SAMPLE_YAHOO_PASTE; parseCurrentPaste(); };
+
+  const csvFile = document.getElementById("wsCsvFile");
+  if (csvFile) csvFile.onchange = async () => {
+    const file = csvFile.files?.[0];
+    if (!file) return;
+    S.pasteText = await file.text();
+    parseCurrentPaste();
+  };
+
+  const clearBtn = document.getElementById("btnClearTarget");
+  if (clearBtn) clearBtn.onclick = () => {
+    if (S.wsTarget === "fa") cur.free_agents = [];
+    else {
+      const ti = Number(S.wsTarget.split(":")[1]);
+      if (cur.teams[ti]) cur.teams[ti].players = [];
+    }
+    saveWorkspace();
+    render();
+  };
+
+  const saveReplace = document.getElementById("btnSaveReplace");
+  if (saveReplace) saveReplace.onclick = () => savePreviewToTarget({ append: false });
+
+  const saveAppend = document.getElementById("btnSaveAppend");
+  if (saveAppend) saveAppend.onclick = () => savePreviewToTarget({ append: true });
+
+  const analyzeBtn = document.getElementById("btnAnalyzeWorkspace");
+  if (analyzeBtn) analyzeBtn.onclick = () => analyzeLeaguesPayload(S.ws.leagues);
+
+  const exportBtn = document.getElementById("btnExportBackup");
+  if (exportBtn) exportBtn.onclick = () => downloadWorkspaceJson();
+
+  const jsonFile = document.getElementById("wsJsonFile");
+  if (jsonFile) jsonFile.onchange = async () => {
+    const file = jsonFile.files?.[0];
+    if (!file) return;
+    await submitManualImport(await file.text());
+  };
+}
+
 function vArticles() {
   const a = S.articles;
   if (!a) return `<div class="card">${L("No article data yet.", "暫無文章數據。")}</div>`;
@@ -477,13 +960,14 @@ function vSetup() {
     <div class="row" style="justify-content:space-between">
       <div>
         <div><b>${L("Runtime mode", "執行模式")}:</b> ${S.serverMode ? L("Live Express backend (OAuth enabled)", "即時 Express 後端（已啟用 OAuth）") : L("Static preview (run npm start for live Yahoo sign-in)", "靜態模式（請執行 npm start 以啟用即時 Yahoo 登入）")}</div>
-        ${st ? `<div><b>${L("Yahoo OAuth credentials (.env)", "Yahoo OAuth 金鑰 (.env)")}:</b> ${st.configured ? `<span style="color:var(--good)">✓ ${L("Configured", "已設定")}</span>` : `<span style="color:var(--bad)">✗ ${L("Missing YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET", "尚未設定 YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET")}</span>`}</div>
+        ${st ? `<div><b>${L("Yahoo OAuth credentials", "Yahoo OAuth 金鑰")}:</b> ${st.configured ? `<span style="color:var(--good)">✓ ${L("Configured", "已設定")}</span>` : `<span style="color:var(--bad)">✗ ${L("Missing YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET", "尚未設定 YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET")}</span>`}</div>
         <div><b>${L("Callback Redirect URI", "回呼網址 (Redirect URI)")}:</b> <code>${esc(st.redirectUri)}</code></div>` : ""}
         ${d ? `<div><b>${L("Current data", "目前數據")}:</b> ${esc(d.source)} · ${esc(d.generated_hkt)} · ${d.leagues.length} ${L("league(s)", "個聯盟")}</div>` : ""}
       </div>
       <div class="row">
+        <button class="btn primary" id="btnSetupGoImport">📋 ${L("Import Yahoo Teams", "貼上匯入球隊")}</button>
         ${S.serverMode ? (st?.authenticated
-          ? `<button class="btn primary" id="btnSetupSync" ${S.syncing ? "disabled" : ""}>↻ ${L("Sync Yahoo Teams", "同步 Yahoo 球隊")}</button>
+          ? `<button class="btn" id="btnSetupSync" ${S.syncing ? "disabled" : ""}>↻ ${L("Sync Yahoo API", "同步 Yahoo API")}</button>
              <button class="btn" id="btnSetupProbe" ${S.probing ? "disabled" : ""}>${S.probing ? `<span class="spinner"></span> ` : "🔍 "}${L("Run Yahoo Probe", "測試 Yahoo API")}</button>
              <button class="btn ghost" id="btnSetupLogout">${L("Sign out", "登出")}</button>`
           : `<a class="btn yahoo" href="/auth/yahoo">Y! ${L("Sign in with Yahoo", "使用 Yahoo 登入")}</a>`) : ""}
@@ -495,24 +979,24 @@ function vSetup() {
   ${S.probeResult ? `<div class="card"><h3>${L("Yahoo API Diagnostic Probe", "Yahoo API 診斷結果")}</h3><pre>${esc(JSON.stringify(S.probeResult, null, 2))}</pre></div>` : ""}
 
   <div class="card">
-    <h3>${L("Yahoo Developer App setup checklist", "Yahoo 開發者 App 設定步驟")}</h3>
+    <h3>${L("Yahoo API Approval Status (2026 Policy)", "Yahoo API 審核狀態（2026 新制）")}</h3>
     <ol>
-      <li>${L("Open", "前往")} <a href="https://developer.yahoo.com/apps/" target="_blank" rel="noopener">developer.yahoo.com/apps</a> → ${L("Create / edit your Confidential Client app with permission", "建立或編輯 Confidential Client 應用程式，勾選權限")} <b>Fantasy Sports → Read</b>.</li>
-      <li>${L("Set the app's Redirect URI to match", "將 Redirect URI 設定為完全一致")}: <code>${esc(st?.redirectUri || "https://your-domain/callback")}</code></li>
-      <li>${L("Copy", "複製")} <code>.env.example</code> → <code>.env</code> ${L("and fill in", "並填入")} <code>YAHOO_CLIENT_ID</code>, <code>YAHOO_CLIENT_SECRET</code>, <code>REDIRECT_URI</code>.</li>
-      <li>${L("Run", "執行")} <code>npm start</code> ${L("and click", "並點擊")} <b>Sign in with Yahoo</b>.</li>
+      <li>${L("Apply for Yahoo Fantasy Sports API access at", "前往申請 Yahoo Fantasy Sports API 存取權限")}: <a href="https://sports.yahoo.com/developer" target="_blank" rel="noopener">sports.yahoo.com/developer</a></li>
+      <li>${L("After Yahoo approves and enables your developer account, create a Confidential Client app with Redirect URI", "獲准後建立新的 Confidential Client App，Redirect URI 填")}: <code>${esc(st?.redirectUri || "https://fantasy-hoops-hub.cloud.run/callback")}</code></li>
+      <li>${L("While waiting for Yahoo approval, use the", "等待 Yahoo 審核期間，請直接使用")} <b>Import Yahoo</b> ${L("tab to paste your rosters & free agents and get full analysis immediately.", "分頁貼上你的球隊陣容與自由球員，立即獲得完整分析。")}</li>
     </ol>
   </div>
 
   ${S.serverMode ? `<div class="card">
-    <h3>${L("Manual League JSON Import (optional)", "手動匯入聯盟 JSON（選用）")}</h3>
-    <p class="muted">${L("Paste a leagues JSON array (matching data/import/leagues.example.json) to analyze immediately without Yahoo API access.", "如暫時未能存取 Yahoo API，可貼上符合 data/import/leagues.example.json 格式的 JSON 立即分析。")}</p>
+    <h3>${L("Raw JSON Import (advanced)", "原始 JSON 匯入（進階）")}</h3>
     <textarea id="importJson" class="importbox" placeholder='[{"league_key":"...","name":"My League","categories":[...],"teams":[...],"free_agents":[...]}]'></textarea>
-    <button class="btn" id="btnImport">${L("Analyze Imported JSON", "分析匯入數據")}</button>
+    <button class="btn" id="btnImport">${L("Analyze JSON", "分析 JSON")}</button>
   </div>` : ""}`;
 }
 
 function bindSetupEvents() {
+  const goImp = document.getElementById("btnSetupGoImport");
+  if (goImp) goImp.onclick = () => { S.tab = "import"; location.hash = "import"; render(); };
   const syncBtn = document.getElementById("btnSetupSync");
   if (syncBtn) syncBtn.onclick = () => syncLive();
   const probeBtn = document.getElementById("btnSetupProbe");

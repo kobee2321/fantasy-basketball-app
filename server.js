@@ -16,6 +16,7 @@ const {
 } = require('./lib/yahoo');
 const { analyseAll } = require('./lib/analysis');
 const { fetchAndScoreBuzz } = require('./lib/articles');
+const { parsePastedPlayers } = require('./lib/importer');
 
 function getConfig(overrides = {}) {
   return {
@@ -320,6 +321,12 @@ function createApp(overrides = {}) {
         hint: err.hint || '',
       });
     }
+  });
+
+  app.post('/api/parse-paste', (req, res) => {
+    const { text, preset = '9cat', categories = null } = req.body || {};
+    const result = parsePastedPlayers(text, { preset, categories });
+    res.json(result);
   });
 
   app.post('/api/import', async (req, res) => {
