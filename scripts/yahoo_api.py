@@ -32,14 +32,18 @@ def access_token():
         return _tok["value"]
     cid, sec = os.environ["YAHOO_CLIENT_ID"], os.environ["YAHOO_CLIENT_SECRET"]
     basic = base64.b64encode(f"{cid}:{sec}".encode()).decode()
+    data = {"grant_type": "refresh_token", "refresh_token": os.environ["YAHOO_REFRESH_TOKEN"]}
+    redirect_uri = os.environ.get("YAHOO_REDIRECT_URI", os.environ.get("REDIRECT_URI", "oob"))
+    if redirect_uri:
+        data["redirect_uri"] = redirect_uri
     r = requests.post(
         TOKEN_URL,
         headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
-        data={"grant_type": "refresh_token", "refresh_token": os.environ["YAHOO_REFRESH_TOKEN"],
-              "redirect_uri": "oob"},
+        data=data,
         timeout=30,
     )
-    r.raise_for_status()
+    if not r.ok:
+        raise requests.HTTPError(f"Yahoo token refresh failed ({r.status_code}): {r.text[:400]}", response=r)
     j = r.json()
     _tok.update(value=j["access_token"], exp=time.time() + int(j.get("expires_in", 3600)))
     return _tok["value"]
@@ -53,9 +57,10 @@ def get(path):
         if r.status_code in (429, 500, 502, 503):
             time.sleep(2 * (attempt + 1))
             continue
-        r.raise_for_status()
+        if not r.ok:
+            raise requests.HTTPError(f"Yahoo API {path} failed ({r.status_code}): {r.text[:400]}", response=r)
         return r.json()
-    r.raise_for_status()
+    raise requests.HTTPError(f"Yahoo API {path} failed ({r.status_code}): {r.text[:400]}", response=r)
 
 
 # ---------- Yahoo JSON helpers (their JSON is XML-shaped: lists of single-key dicts) ----------
@@ -81,10 +86,14 @@ def parse_categories(settings):
     cats = []
     for s in settings.get("stat_categories", {}).get("stats", []):
         st = s["stat"]
-        if str(st.get("enabled", "1")) == "0" or st.get("position_type") == "BN":
+        sid = str(st["stat_id"])
+        if (str(st.get("enabled", "1")) == "0"
+                or str(st.get("is_only_display_stat", "0")) == "1"
+                or sid in ("9004003", "9007006")
+                or st.get("position_type") == "BN"):
             continue
         name = st.get("display_name") or st.get("name")
-        cats.append({"id": str(st["stat_id"]), "name": name,
+        cats.append({"id": sid, "name": name,
                      "lower_better": str(st.get("sort_order", "1")) == "0",
                      "pct": name.endswith("%")})
     return cats
@@ -163,16 +172,31 @@ def _fetch_players(path_tpl, cats, stat_type):
     raise last or RuntimeError("no player endpoint worked")
 
 
+def _is_mine(t):
+    if str(t.get("is_owned_by_current_login", "0")) == "1":
+        return True
+    mgrs = t.get("managers")
+    if isinstance(mgrs, list):
+        for m in mgrs:
+            mg = m.get("manager", m) if isinstance(m, dict) else {}
+            if str(mg.get("is_current_login", "0")) == "1":
+                return True
+    return norm(t.get("name", "")) == norm(MY_TEAM)
+
+
 def fetch_all(season=None):
     """Return normalised data for every NBA league of the logged-in user."""
     j = get("/users;use_login=1/games;game_codes=nba/leagues")
     user = coll(j["fantasy_content"]["users"], "user")[0]
     games = coll(flat(user[1:])["games"], "game")
     games = [flat(g) for g in games]
-    seasons = sorted({g.get("season") for g in games if g.get("season")})
+    games_with_leagues = [g for g in games if coll(g.get("leagues", {}), "league")]
+    seasons = sorted({str(g.get("season")) for g in games_with_leagues if g.get("season")})
+    if not seasons:
+        return []
     season = str(season or seasons[-1])
     leagues = []
-    for g in games:
+    for g in games_with_leagues:
         if str(g.get("season")) != season:
             continue
         for lg in coll(g.get("leagues", {}), "league"):
@@ -200,11 +224,14 @@ def _fetch_league(lg, season):
         t = flat(t)
         ot = t.get("team_standings", {}).get("outcome_totals", {})
         team = {"key": t["team_key"], "name": t["name"],
-                "mine": str(t.get("is_owned_by_current_login", "0")) == "1" or norm(t["name"]) == norm(MY_TEAM),
+                "mine": _is_mine(t),
                 "rank": int(num(t.get("team_standings", {}).get("rank"), 0)) or None,
                 "record": f"{ot.get('wins', 0)}-{ot.get('losses', 0)}-{ot.get('ties', 0)}"}
         team["players"] = _merge(
-            _fetch_players(["/team/" + t["team_key"] + "/roster/players/stats;type={t}"], cats, "average_season"),
+            _fetch_players([
+                "/team/" + t["team_key"] + "/roster/players/stats;type={t}",
+                "/team/" + t["team_key"] + "/roster/players/stats;type=season",
+            ], cats, "average_season"),
             _fetch_players(["/team/" + t["team_key"] + "/roster/players/stats;type={t}"], cats, "lastmonth"),
         )
         teams.append(team)

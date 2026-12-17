@@ -13,10 +13,10 @@ BIGS = ("C", "PF")
 
 
 # ------------------------------------------------------------------ player values
-def _zstats(pool, cats):
+def _zstats(pool, cats, key="season"):
     out = {}
     for c in cats:
-        vals = [p["season"].get(c["name"], 0.0) for p in pool if any(p["season"].values())]
+        vals = [p.get(key, {}).get(c["name"], 0.0) for p in pool if any(p.get(key, {}).values())]
         m = st.mean(vals) if vals else 0.0
         s = st.pstdev(vals) if len(vals) > 1 else 1.0
         out[c["name"]] = (m, s or 1.0)
@@ -70,9 +70,10 @@ def _fmt(v, c):
 
 
 # ------------------------------------------------------------------ suggestions
-def fa_picks(team, pool_fa, cats, zs, tz, n, buzz, weights_from=None):
+def fa_picks(team, pool_fa, cats, zs, tz, n, buzz, weights_from=None, zs_recent=None):
     """Free-agent / waiver suggestions for `team` weighted toward its weak categories."""
     tzs = weights_from or tz
+    zsr = zs_recent or zs
     w = {c["name"]: max(0.4, 1.0 + 0.6 * max(0.0, -tzs[c["name"]]) - 0.3 * max(0.0, tzs[c["name"]] - 1.0))
          for c in cats}
     roster = sorted(team["players"], key=lambda p: p["_v"])
@@ -86,8 +87,8 @@ def fa_picks(team, pool_fa, cats, zs, tz, n, buzz, weights_from=None):
         parts = {}
         for c in cats:
             zs_season = _z(p, c, zs, "season")
-            zs_recent = _z(p, c, zs, "recent")
-            parts[c["name"]] = (0.4 * zs_season + 0.6 * zs_recent) * w[c["name"]]
+            zs_recent_val = _z(p, c, zsr, "recent") if any(p["recent"].values()) else zs_season
+            parts[c["name"]] = (0.4 * zs_season + 0.6 * zs_recent_val) * w[c["name"]]
         base = sum(parts.values())
         b = buzz.get(norm(p["name"]), {})
         bscore = min(3.0, b.get("score", 0.0))
@@ -226,7 +227,8 @@ def analyse_league(lg, buzz):
     teams = lg["teams"]
     fa = lg["free_agents"]
     everyone = [p for t in teams for p in t["players"]] + fa
-    zs = _zstats(everyone, cats)
+    zs = _zstats(everyone, cats, "season")
+    zs_recent = _zstats(everyone, cats, "recent")
     for p in everyone:
         p["_v"] = player_value(p, cats, zs)
     totals = {t["key"]: team_totals(t["players"], cats, zs) for t in teams}
@@ -247,7 +249,7 @@ def analyse_league(lg, buzz):
         others = [o for o in teams if o["key"] != k]
         tz = scores[k]
         nar = narrative(t, rank_of[k], n, tz, {c["name"]: cat_rank[c["name"]][k] for c in cats}, cats)
-        picks = fa_picks(t, fa, cats, zs, tz, 10 if t["mine"] else 3, buzz)
+        picks = fa_picks(t, fa, cats, zs, tz, 10 if t["mine"] else 3, buzz, zs_recent=zs_recent)
         trades = trade_ideas(t, others, cats, zs, scores, totals, 3 if t["mine"] else 2)
         roster = [{"name": p["name"], "pos": p["pos"], "nba": p["team"], "status": p.get("status", ""),
                    "value": round(p["_v"], 2), "season": p["season"]}

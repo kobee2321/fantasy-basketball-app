@@ -1,44 +1,52 @@
 # Fantasy Hoops Hub 🏀
 
-Static site (GitHub Pages) + daily GitHub Action for your Yahoo NBA fantasy leagues.
-Site: https://kobee2321.github.io/fantasy-basketball-app/
+Interactive web app for monitoring your Yahoo Fantasy NBA teams across multiple leagues, with bilingual (**English / 繁體中文**) team strength ratings, player grades, free-agent / waiver Top 10 pickup recommendations, expert news buzz, and 1-for-1 trade suggestions.
+
+## Features
 
 | # | Feature | Where |
 |---|---------|-------|
-| 1 | Team ranking with projected stats (top-10 players per team, category z-scores, heat-map) | **Team ranking** tab |
-| 2 | Per-team analysis in **English / 繁體中文 / both**: strengths, weaknesses, category bars, waiver / free-agent and trade suggestions, roster | **Team analysis** tab |
-| 3 | Daily **top 10 pickups** for *shatin happy milan* (recent form + your category needs + article buzz), with suggested drop | **Waiver top 10** tab |
-| 4 | Reads NBA news/expert RSS feeds (last 3 days) + Yahoo stats, emails the pickups **every day 2:30pm HKT** | Action + `scripts/send_email.py` |
-| 5 | Trade suggestions for *shatin happy milan* in every league (partner, give/get, reason, both-sides impact) | **My trades** tab |
+| 1 | Live **Sign in with Yahoo** (OAuth 2.0) + multi-league team auto-detection & season switcher | Header + **Setup & status** tab |
+| 2 | Team ranking with projected top-10 stats, category z-scores, and heat-map | **Team ranking** tab |
+| 3 | Per-team deep dive in **English / 繁體中文 / EN+中**: strengths, weaknesses, category bars, player grades (`A+`–`D`), pickups, trades | **Team analysis** tab |
+| 4 | Waiver / free-agent **Top 10 pickups** tailored to your team's weak categories + recent form + RSS news buzz + suggested drop | **Waiver top 10** tab |
+| 5 | Balanced 1-for-1 **trade suggestions** across all your leagues (partner, give/get, expected category win impact) | **My trades** tab |
+| 6 | Built-in **Yahoo API diagnostic probe** + manual JSON import fallback | **Setup & status** tab |
 
-Everything is rule-based (no paid AI service). Until Yahoo is connected the site shows clearly-labelled **DEMO DATA**.
+## Quick Start (Live Interactive Web App)
 
-## Set-up (about 15 minutes)
+### 1. Configure your Yahoo Developer App
+1. Open [developer.yahoo.com/apps](https://developer.yahoo.com/apps/) and create or edit a **Confidential Client** app.
+2. Enable API permission: **Fantasy Sports → Read**.
+3. Set the **Redirect URI** to your callback URL:
+   - Local: `http://localhost:3000/callback` (or your HTTPS tunnel URL such as `https://<your-ngrok-domain>/callback` if Yahoo requires HTTPS for your app)
+   - Hosted (Render / Railway / Cloud Run / Fly.io): `https://<your-app-domain>/callback`
+4. Copy the **Client ID** and **Client Secret**.
 
-1. **Upload** these files to the repo root (keep the folder structure, including the hidden `.github` folder), then *Settings → Pages → Deploy from branch → main / (root)*.
-2. **Yahoo app**: https://developer.yahoo.com/apps/ → Create app → permission *Fantasy Sports: Read*, redirect URI `oob`.
-3. On your computer: `pip install requests` then `python scripts/get_token.py CLIENT_ID CLIENT_SECRET`, sign in with kobee2321@yahoo.com, paste the code → you get `YAHOO_REFRESH_TOKEN`.
-4. **Email**: create a Yahoo *app password* (Yahoo Account Security → Generate app password). It sends from your Yahoo address to itself.
-5. Repo *Settings → Secrets and variables → Actions* → add:
-   `YAHOO_CLIENT_ID`, `YAHOO_CLIENT_SECRET`, `YAHOO_REFRESH_TOKEN`, `SMTP_USER` (kobee2321@yahoo.com), `SMTP_PASS` (app password).
-   Optional: `MAIL_TO`, `SMTP_HOST`, `SMTP_PORT`.
-6. *Actions → Daily update + email → Run workflow*. After it finishes, reload the site.
-7. Check the first live run: `python scripts/yahoo_api.py --probe` shows raw Yahoo output if anything looks off.
+### 2. Run the backend server
+```bash
+npm install
+cp .env.example .env
+# Edit .env with YAHOO_CLIENT_ID, YAHOO_CLIENT_SECRET, and REDIRECT_URI
+npm start
+```
+Open `http://localhost:3000`, click **Sign in with Yahoo**, and approve access. The app will automatically fetch all your NBA leagues, identify your teams across every league, pull rosters + free agents + recent stats + NBA news feeds, and run the full analysis.
 
-The workflow runs daily at 13:45 HKT (05:45 UTC), refreshes the data, then **waits until 14:30 HKT** before sending the email, so it lands before the 3:30pm HKT waiver run. (GitHub may start scheduled jobs a few minutes late.)
+### Troubleshooting Yahoo Sign-In / Team Loading
+If sign-in succeeds but teams do not load, open **Setup & status** and click **Run Yahoo Probe**:
+- **HTTP 403 (`not authorized`)**: Your Yahoo Developer App does not have **Fantasy Sports: Read** provisioned/approved yet.
+- **`redirect_uri` mismatch**: Ensure `REDIRECT_URI` in `.env` matches your Yahoo Developer App Redirect URI character-for-character.
+- **No leagues found**: Confirm you signed in with the Yahoo account that owns your NBA Fantasy leagues, or switch seasons if needed.
 
-## No Yahoo API access?
-Copy `data/import/leagues.example.json` to `data/import/leagues.json`, fill in your leagues/rosters/free agents (per-game stats), commit. Same analysis, manual data.
+## Running Tests
+```bash
+npm test
+```
 
-## How the numbers work
-- **Player value** = sum of category z-scores (per-game) across every rostered + free-agent player in the league.
-- **Team projection** = top-10 healthy players' totals per category → z-score vs other teams → ranked.
-- **Pickup score** = 40% season + 60% last-30-day z-scores, weighted toward your weak categories, + article buzz (names in RSS headlines/summaries, last 3 days, with positive/negative keyword scoring).
-- **Trades** = 1-for-1 swaps scored by change in *expected category wins* (a normal-CDF model: gains in mid-pack categories matter more than piling onto a category you already dominate), requiring your gain > 0.08 and no meaningful loss for the partner. Your two best players are never offered.
-- "Projected" stats are Yahoo's current per-game averages (last season's until the new season has games). Yahoo's API does not expose its own projections.
-
-## Files
-`index.html, style.css, app.js` site · `data/latest.json, data/articles.json` generated · `scripts/` Python pipeline · `.github/workflows/daily.yml` schedule · `tests/test_parsers.py` offline tests (`python tests/test_parsers.py`).
-
-## Privacy
-A public repo publishes `data/latest.json` (your league names, rosters). Never commit tokens: they live only in GitHub Secrets. Use a private repo if you don't want rosters public (Pages on private repos needs a paid GitHub plan).
+## Architecture
+- `server.js` — Express server handling Yahoo OAuth 2.0 (`/auth/yahoo`, `/callback`, `/auth/logout`), live sync (`/api/sync`, `/api/data`), diagnostics (`/api/yahoo/probe`), manual JSON import (`/api/import`), and safe static frontend serving.
+- `lib/yahoo.js` — Yahoo OAuth 2.0 + Fantasy Sports API v2 JSON client (auto token refresh, display-only stat filtering, multi-league ownership detection, H2H category & Points support).
+- `lib/analysis.js` — Bilingual z-score team projection, player grading, waiver Top 10, and normal-CDF trade engine.
+- `lib/articles.js` — Parallel NBA news RSS/Atom reader and 3-day player buzz scorer.
+- `index.html`, `app.js`, `style.css` — Interactive bilingual frontend (also falls back gracefully to `data/latest.json` if opened statically).
+- `scripts/` — Optional Python CLI scripts (`yahoo_api.py`, `analysis.py`, `run_pipeline.py`, `send_email.py`).
