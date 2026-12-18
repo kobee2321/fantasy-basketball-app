@@ -365,9 +365,19 @@ async function submitManualImport(rawText) {
 }
 
 async function parseCurrentPaste() {
+  const box = document.getElementById("wsPaste");
+  if (box) S.pasteText = box.value;
   const curLeague = S.ws.leagues[S.wsLeagueIdx];
   if (!S.pasteText.trim()) {
     S.preview = { players: [], warnings: ["Paste your Yahoo roster or Free Agents table above first."] };
+    render();
+    return;
+  }
+  if (!S.serverMode) {
+    S.preview = {
+      players: [],
+      warnings: ["Static GitHub Pages cannot run the parser backend. Please open your live app at https://fantasy-hoops-hub.cloud.run/#import instead."],
+    };
     render();
     return;
   }
@@ -384,6 +394,7 @@ async function parseCurrentPaste() {
         categories: curLeague.categories,
       }),
     });
+    if (!r.ok) throw new Error(`Parser error (HTTP ${r.status})`);
     S.preview = await r.json();
   } catch (err) {
     S.preview = { players: [], warnings: [err.message] };
@@ -551,8 +562,16 @@ function renderBanners() {
   el.innerHTML = parts.join("");
   const retryBtn = document.getElementById("btnBannerRetry");
   if (retryBtn) retryBtn.onclick = () => syncLive();
-  const impBtn = document.getElementById("btnBannerImport") || document.getElementById("btnDemoImport");
-  if (impBtn) impBtn.onclick = () => { S.tab = "import"; location.hash = "import"; render(); };
+  const openImport = () => {
+    S.tab = "import";
+    location.hash = "import";
+    render();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  for (const id of ["btnBannerImport", "btnDemoImport"]) {
+    const b = document.getElementById(id);
+    if (b) b.onclick = openImport;
+  }
 }
 
 function render() {
@@ -1009,5 +1028,13 @@ function bindSetupEvents() {
     if (val) submitManualImport(val);
   };
 }
+
+window.addEventListener("hashchange", () => {
+  const h = location.hash.slice(1);
+  if (TABS.includes(h) && S.tab !== h) {
+    S.tab = h;
+    render();
+  }
+});
 
 load();

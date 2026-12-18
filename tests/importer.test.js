@@ -54,6 +54,19 @@ GTD
   assert.equal(res.players[1].season.AST, 5.2);
 });
 
+test('parses Yahoo copy-paste with spaced multi-positions (SF, PF) and inline Player Note text', () => {
+  const sample = `Pos\tPlayer\tFG%\tFT%\t3PTM\tPTS\tREB\tAST\tSTL\tBLK\tTO
+SF\tLeBron James LAL - SF, PF No new player Notes\t.512\t.765\t2.2\t24.5\t7.8\t8.9\t0.9\t0.6\t3.5
+SG\tAustin Reaves LAL • PG, SG Player Note\t.465\t.850\t2.4\t18.2\t4.4\t5.6\t1.1\t0.3\t2.1`;
+  const res = parsePastedPlayers(sample, { preset: '9cat' });
+  assert.equal(res.players.length, 2);
+  assert.equal(res.players[0].name, 'LeBron James');
+  assert.equal(res.players[0].pos, 'SF,PF');
+  assert.equal(res.players[0].team, 'LAL');
+  assert.equal(res.players[1].name, 'Austin Reaves');
+  assert.equal(res.players[1].pos, 'PG,SG');
+});
+
 test('parses standard CSV for both 9-cat and Points leagues', () => {
   const csv9 = `Player,Pos,Team,FG%,FT%,3PM,PTS,REB,AST,STL,BLK,TO
 "Stephen Curry",PG,GSW,46.5%,92.3%,4.5,24.8,4.9,6.2,1.1,0.4,2.8`;
