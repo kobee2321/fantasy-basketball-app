@@ -67,6 +67,58 @@ SG\tAustin Reaves LAL • PG, SG Player Note\t.465\t.850\t2.4\t18.2\t4.4\t5.6\t1
   assert.equal(res.players[1].pos, 'PG,SG');
 });
 
+test('handles full-page Ctrl+A Yahoo paste with 80+ header/nav lines before the roster table', () => {
+  const navNoise = Array.from({ length: 85 }, (_, i) => `Yahoo Sports Nav Item ${i + 1}`).join('\n');
+  const sample = `${navNoise}
+Pos\tPlayers\tAction\tOpp\tPre-Season\tCurrent\t% Ros\tMPG\tFGM/A*\tFG%\tFTM/A*\tFT%\t3PTM\tPTS\tREB\tAST\tSTL\tBLK\tTO
+PG
+No new player Notes
+Shai Gilgeous-Alexander OKC - PG
+@LAL 7:30 pm
+\t-\t1\t1\t100%\t34.2\t10.8/20.2\t.535\t8.1/9.1\t.890\t2.1\t31.8\t5.6\t6.4\t2.0\t1.0\t2.3
+C
+Player Note
+Anthony Davis INJ LAL - PF, C
+vs BOS 8:00 pm
+\t-\t6\t4\t99%\t35.1\t9.5/17.1\t.556\t6.2/7.8\t.795\t0.7\t25.9\t12.3\t3.5\t1.3\t2.2\t2.1
+Starting Lineup Totals\t\t\t\t\t\t\t\t\t.545\t\t.842\t2.8\t57.7\t17.9\t9.9\t3.3\t3.2\t4.4`;
+
+  const res = parsePastedPlayers(sample, { preset: '9cat' });
+  assert.equal(res.players.length, 2);
+  assert.equal(res.players[0].name, 'Shai Gilgeous-Alexander');
+  assert.equal(res.players[0].season.PTS, 31.8);
+  assert.equal(res.players[0].season.TO, 2.3);
+  assert.equal(res.players[1].name, 'Anthony Davis');
+  assert.equal(res.players[1].status, 'INJ');
+  assert.equal(res.players[1].pos, 'PF,C');
+  assert.equal(res.players[1].season.BLK, 2.2);
+});
+
+test('returns clear guidance when user pastes a Yahoo URL or Today-view all-dash stats', () => {
+  const urlRes = parsePastedPlayers('https://basketball.fantasysports.yahoo.com/nba/35406/12/', { preset: '9cat' });
+  assert.equal(urlRes.format, 'url');
+  assert.equal(urlRes.players.length, 0);
+  assert.match(urlRes.warnings[0], /Season \(Avg\)/i);
+
+  const dashRes = parsePastedPlayers(`Pos\tPlayers\tFG%\tFT%\t3PTM\tPTS\tREB\tAST\tSTL\tBLK\tTO
+PG
+Tyrese Haliburton IND - PG, SG
+-\t-\t-\t-\t-\t-\t-\t-\t-`, { preset: '9cat' });
+  assert.equal(dashRes.format, 'yahoo-names-only');
+  assert.equal(dashRes.players.length, 1);
+  assert.equal(dashRes.players[0].name, 'Tyrese Haliburton');
+  assert.match(dashRes.warnings[0], /Season \(Avg\)/i);
+});
+
+test('parses Traditional Chinese Yahoo Fantasy headers', () => {
+  const zh = `位置\t球員\t投籃命中率\t罰球命中率\t三分球\t得分\t籃板\t助攻\t抄截\t阻攻\t失誤
+C\tNikola Jokic DEN - C\t.580\t.820\t1.9\t29.4\t12.6\t9.9\t1.5\t0.8\t3.2`;
+  const res = parsePastedPlayers(zh, { preset: '9cat' });
+  assert.equal(res.players.length, 1);
+  assert.equal(res.players[0].season.PTS, 29.4);
+  assert.equal(res.players[0].season.STL, 1.5);
+});
+
 test('parses standard CSV for both 9-cat and Points leagues', () => {
   const csv9 = `Player,Pos,Team,FG%,FT%,3PM,PTS,REB,AST,STL,BLK,TO
 "Stephen Curry",PG,GSW,46.5%,92.3%,4.5,24.8,4.9,6.2,1.1,0.4,2.8`;
